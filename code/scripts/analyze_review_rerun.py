@@ -188,46 +188,6 @@ def make_figures(out, summaries, paired, complete, smoke):
     return outputs
 
 
-def reports(out, state, coverage, summaries, contrasts, figures):
-    status = '完整' if state['complete'] else '未完成；不得据已完成部分推导总体结论'
-    if state['smoke_only']:
-        status += '；仅程序冒烟验证，不可用于论文'
-    def num(v):
-        return '—' if v is None else f'{v:.3f}'
-    lines = ['# 补实验严格分析', '', f'状态：**{status}**。已核验 {state["verified_runs"]}/{state["planned_runs"]} 次。',
-        '', '主要问题：扩散相对不增强和扰动有多少增量，混合相对扰动是否稳定；以 accuracy 为主、macro-F1 为次要指标。',
-        '', '| 阶段 | 完成 | 预定 |', '|---|---:|---:|']
-    lines += [f'| {r["stage"]} | {r["completed"]} | {r["planned"]} |' for r in coverage]
-    lines += ['', '每个 scope 的所有预定方法、折及种子配齐后才汇总。不同支持集单独报告；分类器种子不是独立支持集或测试工况。', '',
-        '| 完整范围 | 方法 | 指标 | 均值 % | 种子 SD pp | 条件种子 95% CI | 折×种子 |', '|---|---|---|---:|---:|---|---|']
-    lines += [f'| {r["scope"]} | {r["method"]} | {r["metric"]} | {r["mean_pct"]:.3f} | {num(r["seed_sd_pp"])} | [{num(r["conditional_seed_ci_low"])}, {num(r["conditional_seed_ci_high"])}] | {r["n_folds"]}×{r["n_seeds"]} |' for r in summaries]
-    if not summaries:
-        lines += ['尚无完整 scope，不生成性能汇总或性能图。缺失项见 missing-runs.csv。']
-    lines += ['', '种子 SD：先对固定折求均值，再计算种子样本 SD。逐折种子 SD 见 fold-summary.csv。条件区间只描述固定数据上的训练随机性，不是总体泛化区间。', '',
-        '| 完整范围 | 指标 | 配对比较 | 差值 pp | 正/零/负折 | 参考 p / Holm |', '|---|---|---|---:|---|---|']
-    lines += [f'| {r["scope"]} | {r["metric"]} | {r["contrast"]} | {r["mean_difference_pp"]:+.3f} | {r["positive_folds"]}/{r["zero_folds"]}/{r["negative_folds"]} | {num(r["p_reference"])} / {num(r["holm_reference"])} |' for r in contrasts]
-    lines += ['', '保留全部预定比较及负增益。mix-diffusion 为描述性核对；mix-jitter 为正不足以说明混合优于最强单一增强。配对差值的条件区间见 paired-contrasts.csv。', '',
-        '4 个负载折训练集重叠。双侧符号翻转参考检验最小 p=0.125，且需要设计未保证的符号可交换假设；不能由这些结果宣称总体显著提升。', '',
-        '新实现和调度同时改变，不能将新旧差值全部归因于某个 bug。none 与增强组的批次组成不同；相同步数不等于相同样本呈现量或墙钟时间。raw 与 dual 只可在共同种子上比较增强效应。']
-    (out/'analysis-report.md').write_text('\n'.join(lines)+'\n', encoding='utf-8')
-    (out/'stats-appendix.md').write_text('\n'.join([
-        '# 统计方法与边界', '', f'状态：{status}。', '',
-        '- 配对单元为 fold/K/backbone/seed；效应量为准确率或 macro-F1 差的百分点，先对每折的配对种子求均值，再等权汇总折。',
-        '- 条件 bootstrap 固定所有折，对全部折共同重抽相同的配对 seed 列 10,000 次，取 2.5/97.5 百分位。它不描述工况总体泛化；只有 3 seeds 时区间估计也有限。',
-        '- 仅完整非 smoke、4 折且多于一个种子的预定比较枚举 16 个符号向量。该双侧参考检验依赖符号可交换性，LOOCV 训练集重叠限制解释。4 折不足以验证分布假设，不以低功效正态性检验筛选显著检验。',
-        '- Holm 家族为 backbone×问题组(main/controls)×指标，跨所有预定 K；3 个 K 的主比较 9 项、控制比较 18 项。家族未完成不提供调整 p。',
-        '- mix-diffusion 仅描述。单 seed 或 smoke 不提供 CI/p。空值不是零。保留逐折及逐 seed 数值，不能把测试窗口或分类器种子视为独立工况。',
-        '- 主 dual 使用全部预定主种子；控制比较使用控制组预定种子；raw 和独立 draw 使用其 manifest 预定种子，不混合 10-seed/3-seed 均值。',
-        '', '精确数值见 method-summary.csv、fold-summary.csv、paired-contrasts.csv、paired-seed-differences.csv。'])+'\n', encoding='utf-8')
-    text = ['# 图件目录', '', f'状态：{status}。', '']
-    if figures:
-        text += ['1. figure-01-main-comparison（PNG/PDF）：来源 method-summary.csv。点为固定折等权均值，竖线为条件种子 bootstrap 95% 区间。逐一比较三个预定主效应，不能由误差条是否重叠判显著。结论需结合第二张图的逐折一致性；smoke 不作科研解释。', '',
-            '2. figure-02-fold-differences（PNG/PDF）：来源 paired-seed-differences.csv。每点是一个负载折上的配对种子均值差，零线表示无增量。核对正负折数与最大反向差；若方向不一致，论文需限定到相应负载/K，不能仅写总体均值提升。4 折即使同向也不能宣称总体显著。']
-    else:
-        text += ['预定主比较尚未完整，不使用未配齐或合成分数生成性能图。']
-    (out/'figure-catalog.md').write_text('\n'.join(text)+'\n', encoding='utf-8')
-
-
 class IncompleteMatrixError(RuntimeError):
     pass
 
@@ -272,10 +232,9 @@ def analyze(root: Path, require_complete: bool = False):
     state = dict(analysis=str(out), analysis_version=VERSION, manifest_fingerprint=manifest['fingerprint'],
         script_sha256=P.file_hash(Path(__file__)), created_utc=P.now(), complete=not missing, smoke_only=smoke,
         verified_runs=len(indexed), planned_runs=len(matrix), figures=figures, scopes=scopes)
-    reports(out, state, coverage, summaries, contrasts, figures)
     P.dump(out/'analysis-state.json', state)
     if require_complete and missing:
-        raise IncompleteMatrixError(f'Matrix incomplete: {len(indexed)}/{len(matrix)}; report: {out}')
+        raise IncompleteMatrixError(f'Matrix incomplete: {len(indexed)}/{len(matrix)}; output: {out}')
     return state
 
 

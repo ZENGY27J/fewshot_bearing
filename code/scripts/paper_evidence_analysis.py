@@ -332,73 +332,14 @@ def inference_table(out: Path) -> tuple:
     return result, P.file_hash(path)
 
 
-def reports(out: Path, classes, contrasts, generation, runs, cost, gcost, svm, svmsummary, provenance, stems) -> None:
-    inference, inference_hash = inference_table(out)
+def write_summary_and_verification(out: Path, classes: pd.DataFrame, generation: pd.DataFrame,
+                                   runs: pd.DataFrame, provenance: list, stems: list) -> None:
+    _, inference_hash = inference_table(out)
     grouped = generation.groupby(['bundle', 'shot']).agg(
         rms_ratio=('rms_ratio', 'mean'), rms_min=('rms_ratio', 'min'), rms_max=('rms_ratio', 'max'),
         psd_js_distance=('psd_js_distance', 'mean'), psd_correlation=('psd_correlation', 'mean'),
         real_rms_mean=('real_rms_mean', 'mean'), n_class_fold_cells=('class_id', 'size')).reset_index()
     frame_out(out, 'generation-summary.csv', grouped)
-    lines = ['# 小论文补充证据分析', '', '问题：固定信号特征基线是否有竞争力；增强收益和退化来自哪些类别；生成信号与有限真实支持的幅值/频谱有多大差异；可从日志恢复哪些成本。', '',
-        f'核验 {len(runs)} 份分类预测、36 个生成池、36 个确定性 SVM 模型。未重跑历史分类器，未用测试结果筛选生成池。', '',
-        '## 简单基线', '', '下表为四折等权平均准确率（%）。神经网络使用所有支持配置共有的 seeds=0/1/2；SVM 每配置仅一个确定性模型，无伪重复种子。均使用 K 个训练标签及每类 20 个验证标签。', '',
-        '| 支持配置 | K | 特征 SVM | Dual none | Dual diffusion | Dual jitter | Dual mix |',
-        '|---|---:|---:|---:|---:|---:|---:|']
-    for bundle in S.BUNDLES:
-        for shot in (1, 3, 5):
-            part = svmsummary[(svmsummary.bundle == bundle) & (svmsummary.shot == shot)].set_index('method')
-            values = [part.loc[m, 'accuracy_pct'] for m in ('feature_svm', *METHODS)]
-            lines.append(f'| {bundle} | {shot} | ' + ' | '.join(f'{v:.3f}' for v in values) + ' |')
-    lines += ['', 'SVM 仅作为预先固定的低复杂度参照，没有穷尽工程特征或核函数。折间差异详见 svm-summary.csv。若 SVM 在某条件更高，必须保留，不将复杂后端视作必要条件。', '',
-        '## 全类别错误', '', '完整类别对比均采用共同三个分类器种子，先平均种子后等权平均四折。以下逐条件列出 recall 差值最大下降与最大上升类别，仅作完整热图的索引，非择优案例。', '',
-        '| 配置 | K | 对比 | 最大下降/最小增益 | 最大上升/最小退化 |', '|---|---:|---|---|---|']
-    for (bundle, shot, comparison), part in contrasts.groupby(['bundle', 'shot', 'contrast'], sort=False):
-        worst, best = part.loc[part.recall_difference_pp.idxmin()], part.loc[part.recall_difference_pp.idxmax()]
-        lines.append(f'| {bundle} | {shot} | {comparison} | {worst.class_name}: {worst.recall_difference_pp:+.3f} pp | {best.class_name}: {best.recall_difference_pp:+.3f} pp |')
-    lines += ['', '逐类变化为事后描述，不新增显著性检验家族。类别分别有固定 118 个测试窗口，重复训练不产生新的测试事件。条件种子区间见 class-contrasts-common3.csv；全部 1020 次逐类指标及混淆计数均已保存。', '',
-        '## 生成诊断', '', '| 配置 | K | 平均 RMS 比 | 类×折范围 | 平均 PSD JS 距离 | 平均 PSD 相关 |', '|---|---:|---:|---|---:|---:|']
-    for r in grouped.itertuples():
-        lines.append(f'| {r.bundle} | {r.shot} | {r.rms_ratio:.4f} | {r.rms_min:.4f}–{r.rms_max:.4f} | {r.psd_js_distance:.4f} | {r.psd_correlation:.4f} |')
-    lines += ['', '每格为 4 折×10 类的描述均值；完整点分布见图。真实支持已逐窗标准化，RMS 比反映模型输入尺度，不能解释为物理振动强度。PSD 比较去直流、加 Hann 窗后逐窗单位功率谱的类别均值；JS 越低、相关越高仅表示与有限支持的频谱形状更接近，不能证明生成样本包含真实故障机理或对分类有益。',
-        '', 'K 个真实支持不足以刻画类总体；这些诊断是事后解释，不能据此选池后重报测试。新配置同时改变支持与生成随机性，不能把收益改变单独归因为支持样本。', '',
-        '## 已记录成本', '', '分类器 elapsed_sec 包含数据核验、CWT 缓存访问/生成、训练/验证/测试及保存，是完整运行墙钟时间。神经网络硬件为结果日志中的 NVIDIA GeForce GTX 1050；不是纯训练或在线推理时长。以下旧支持主组仅作实际运行记录。', '',
-        '| K | 方法 | 次数 | 完整运行中位数 s | IQR s | 全 CWT 缓存命中次数 |', '|---|---|---:|---:|---|---:|']
-    for r in cost[(cost.bundle == 'legacy') & (cost.backbone == 'dual') & cost.method.isin(METHODS)].itertuples():
-        lines.append(f'| {r.shot} | {r.method} | {r.n_runs} | {r.median_sec:.2f} | {r.q25_sec:.2f}–{r.q75_sec:.2f} | {int(r.cache_all_hit_count)} |')
-    lines += ['', '| K | 生成阶段 | 个数 | 中位数 s | IQR s | 总计 s |', '|---|---|---:|---:|---|---:|']
-    for r in gcost.itertuples():
-        lines.append(f'| {r.shot} | {r.stage} | {r.n} | {r.median_sec:.2f} | {r.q25_sec:.2f}–{r.q75_sec:.2f} | {r.sum_sec:.2f} |')
-    lines += ['', f'SVM 的 9 组参数训练及验证选择耗时中位数为 {svm.grid_fit_predict_sec.median():.4f} s；1180 个测试窗特征计算及预测合计中位数 {svm.test_features_predict_sec.median():.4f} s（CPU 单次运行记录，非专门延迟基准）。', '',
-        '生成耗时只覆盖新支持集 24 个生成器；旧 12 个生成器缺少同口径 receipt。采样阶段计时包含池文件保存。离线生成成本不得当作在线诊断成本。', '']
-    if inference:
-        lines += ['## 同硬件设备内推理计时', '',
-            'NVIDIA GeForce GTX 1050，float32，1024 点窗口，输入已驻留设备。每项预热 20 次后独立计时 100 次，墙钟计时并同步 GPU。预处理包含实际 raw 双视图及（dual 时）实际时频变换。排除采集、磁盘、CPU/GPU 传输，不称端到端现场响应延迟。combined 独立实测，不是两个中位数相加。', '',
-            '| 后端 | Batch | 参数量 | 阶段 | 中位数 ms/batch | IQR ms/batch |', '|---|---:|---:|---|---:|---|']
-        for r in inference:
-            lines.append(f'| {r["backbone"]} | {r["batch"]} | {r["parameters"]} | {r["phase"]} | {r["median_ms"]:.3f} | {r["q25_ms"]:.3f}–{r["q75_ms"]:.3f} |')
-        lines += ['', '100 次重复反映同一设备短时间计时波动，不是独立设备重复或真实生产吞吐。SVM 的 CPU 全测试集单次计时与此批量 GPU 基准口径不同，不据此计算跨设备加速比。', '']
-    else:
-        lines += ['在线推理与独立 CWT 预处理延迟尚缺同硬件实测，不从参数量反推。', '']
-    lines += ['## 解释边界', '', '本分析补充类别错误、相对支持的生成诊断和低复杂度参照。它不改变既有显著性结论，不新增“失效阈值”，不证明增强具有普遍优势。对比必须保留方法不占优的配置，论文主线应围绕条件性收益、简单对照及工程成本。']
-    (out / 'analysis-report.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    (out / 'stats-appendix.md').write_text('''# 统计口径与限制
-
-- 主指标准确率，次指标 macro-F1。4 个固定负载折等权平均，种子先在折内平均。主分析原有 10 seeds 的结果保留在 review assessment，本补充跨支持配置图统一为 3 seeds。
-- 逐类 recall 差为百分点效应量。class-contrasts-common3.csv 的 95% 区间沿用原分析：固定 4 折，对 3 个配对 seed 列整体重抽 10000 次。仅表示条件于数据与生成池的分类器波动；不能表示总体泛化或支持抽样不确定性。4 折训练集合重叠，无独立总体假设。
-- 新诊断为探索性描述，不针对 180 个类别对比追加显著性声明，无新 p 值家族。正式既定主对比的参考符号翻转/Holm 结果仍以原 assessment 为准，不将类别后验发现用于规避不显著的主结论。
-- SVM 每支持配置/折/K 运行一次，9 组预定参数只用 200 个验证标签选参，未重新拟合验证标签。报告 4 折样本 SD、极值，不造训练 seed 方差或 p 值。与深度模型比较限定相同数据/标签预算，不声称优化资源或模型容量等价。
-- 生成统计为 36 池×10 类；每类 K 个真实支持、10K 个生成窗。类×折散点是完整描述分布，不能当作 40 个独立重复试验。池、类、折存在依赖，不提供其假独立 CI。Jensen-Shannon 使用以 2 为底距离（散度平方根），范围 0~1；频谱相关只是形状关联。
-- 完整运行计时报告中位数、IQR、最小最大。未随机交错的硬件计时不是严格方法成本因果对照，缓存命中等需同时说明。缺失旧生成器计时不填零。
-- 本分析重新校验所需预测、真值、指标与池哈希；此前已完成的 1020 检查点全文件核验不重复。所有输出均可追溯 manifest。
-''', encoding='utf-8')
-    (out / 'figure-catalog.md').write_text('''# 图件目录与解读
-
-1. figure-03-class-errors（PNG/PDF）。来源 class-contrasts-common3.csv；9 个面板覆盖全部配置×K，两个对比为 diffusion-none 与 mix-jitter，颜色表示逐类召回差（百分点），正值蓝色。固定四折和共同三个分类器种子均值，无图中误差条，条件区间在 CSV。目的：识别平均准确率背后的改善/退化类别。解读时逐行关注正负混合和支持改变后的反转，不将单类改善外推到全部故障或机理。
-
-2. figure-04-generation-diagnostics（PNG/PDF）。来源 generation-diagnostics.csv；各组每个 K 的 40 个小点为全部类×折，黑横线为算术均值，不是置信区间。分别画 RMS 比、PSD JS 距离、PSD 相关；RMS 比使用三个支持配置共同的对数轴，完整保留极值。目的：区分幅值偏离与频谱形状偏离。需说明支持只有 K 个、真实输入逐窗标准化、诊断不验证故障机理；更相似也不保证分类收益，不能因图而筛除生成池。图不使用未知采样率或虚构 Hz。
-
-3. figure-05-svm-reference（PNG/PDF）。来源 svm-deep-comparison-summary.csv；四负载均值，深度方法为共同三个 seed，SVM 为每配置确定性一次，不画伪 seed 误差条。逐折 SD/极值及全部值见配套 CSV。目的：判断复杂后端在既定标签预算下是否必要；若 SVM 领先必须保留，若低于混合也不推出所有简单特征都劣于深度方法。折重叠且测试集合固定，不宣称统计显著优劣。
-''', encoding='utf-8')
     P.dump(out / 'verification.json', dict(created_utc=P.now(), complete=True, runs=len(runs), pools=36,
         svm_models=36, class_metric_rows=len(classes), generator_class_rows=len(generation),
         provenance=provenance, analysis_code_sha256=P.file_hash(Path(__file__)),
@@ -412,12 +353,12 @@ def main() -> None:
     args = parser.parse_args()
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
-    classes, counts, runs, generation, costs, provenance = analyze_existing(out)
-    contrasts, common = class_summaries(out, classes, runs)
-    svm, svmsummary = read_svm(out, runs)
-    cost, gcost = cost_summaries(out, runs, costs)
+    classes, _, runs, generation, costs, provenance = analyze_existing(out)
+    contrasts, _ = class_summaries(out, classes, runs)
+    _, svmsummary = read_svm(out, runs)
+    cost_summaries(out, runs, costs)
     stems = figures(out, contrasts, generation, svmsummary)
-    reports(out, classes, contrasts, generation, runs, cost, gcost, svm, svmsummary, provenance, stems)
+    write_summary_and_verification(out, classes, generation, runs, provenance, stems)
     print('Complete evidence bundle: ' + str(out), flush=True)
 
 

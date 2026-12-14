@@ -305,8 +305,8 @@ def backbone_comparison(rows: list[dict], out: Path) -> pd.DataFrame:
     return csv(out,'backbone-contrasts.csv',result)
 
 
-def tables_and_reports(out, manifest, summary, contrasts, classes, generation, costs, runs, svm, backbone):
-    main = summary[(summary.kind=='main') & (summary.metric=='accuracy')]
+def write_summary_tables(out: Path, generation: pd.DataFrame, costs: pd.DataFrame,
+                         runs: pd.DataFrame, svm: pd.DataFrame) -> None:
     svm_summary = svm.groupby(['bundle','shot']).agg(accuracy=('accuracy','mean'),f1_macro=('f1_macro','mean'),
         fault_conditional_accuracy=('fault_conditional_accuracy','mean'),fold_sd=('accuracy','std'),
         fold_min=('accuracy','min'),fold_max=('accuracy','max'),n_folds=('fold','size')).reset_index()
@@ -324,46 +324,6 @@ def tables_and_reports(out, manifest, summary, contrasts, classes, generation, c
         q25_sec=('elapsed_sec',lambda x:x.quantile(.25)),q75_sec=('elapsed_sec',lambda x:x.quantile(.75)),
         sum_sec=('elapsed_sec','sum')).reset_index()
     csv(out,'generator-cost-summary.csv',gen_cost)
-    n_test = sorted(runs.n_test.unique().tolist())
-    lines = ['# 统一12 kHz CWRU：完整主证据分析','',
-        '本包仅使用明确官方记录字段、正常信号整段抗混叠降至12 kHz后生成的新划分、新生成池和新分类结果。历史1020次结果及其SVM/诊断不混入本包。', '',
-        f'矩阵完整：564次分类、36个支持绑定生成池、36个确定性SVM。每折测试窗数为{n_test}，以实际数组为准；每类20个验证标签另计，不能称全流程仅K标签。S0/S1/S2分别对应新协议draw0/draw1/draw2，均非历史legacy配置。', '',
-        '原始记录曾被探索，本次为统一采样率与明确通道后的复核，不是未见独立确认集。三支持配置的验证/测试集合相同，生成训练与采样随机性也随配置改变。','',
-        '## 主结果','', '| 配置 | K | None | Diffusion | Jitter | Mix | 固定特征SVM |', '|---|---:|---:|---:|---:|---:|---:|']
-    for bundle,k in itertools.product(SCOPES,(1,3,5)):
-        part=main[(main.bundle==bundle)&(main.shot==k)].set_index('method')
-        values=[part.loc[m,'mean_pct'] for m in METHODS]
-        s=float(svm_summary[(svm_summary.bundle==bundle)&(svm_summary.shot==k)].accuracy.iloc[0])*100
-        lines.append(f'| S{bundle[-1]} | {k} | '+' | '.join(f'{v:.3f}' for v in [*values,s])+' |')
-    lines+=['','深度方法为4折×3种子等权均值；SVM每配置/折仅一次。SVM折间SD及极值另存，不制造训练种子误差。全部macro-F1与排除Normal后的故障条件准确率见method-summary.csv和svm-summary.csv。','',
-        '## 预定对比效应','', '| 配置 | K | 对比 | 准确率差pp | 正/负折 | 条件seed 95%区间 | 参考p/Holm |', '|---|---:|---|---:|---|---|---|']
-    for r in contrasts[(contrasts.kind=='main')&(contrasts.metric=='accuracy')].itertuples():
-        hp='—' if pd.isna(r.holm_reference) else f'{r.p_reference:.3f}/{r.holm_reference:.3f}'
-        lines.append(f'| S{r.draw} | {r.shot} | {r.contrast} | {r.mean_difference_pp:+.3f} | {r.positive_folds}/{r.negative_folds} | [{r.conditional_seed_ci_low:.3f}, {r.conditional_seed_ci_high:.3f}] | {hp} |')
-    lines+=['','配对区间仅描述固定数据和生成池条件下的分类器随机性。四折训练负载重叠，参考符号翻转p最小0.125，不能由此宣称总体显著提升。mix-diffusion为描述对比。','',
-        '## 控制范围','',
-        'S0覆盖全部K的repeat、raw-none/mix；生成逐窗标准化仅覆盖S0的K=1。完整效应见paired-contrasts.csv；dual−raw配对见backbone-contrasts.csv，不扩展为未测配置结论。','',
-        '## 生成诊断','', '| 配置 | K | RMS比均值 | 完整类×折范围 | PSD JS均值 | PSD相关均值 |','|---|---:|---:|---|---:|---:|']
-    for r in gen_summary.itertuples():
-        lines.append(f'| S{r.bundle[-1]} | {r.shot} | {r.rms_ratio:.4f} | {r.rms_min:.4f}–{r.rms_max:.4f} | {r.psd_js_distance:.4f} | {r.psd_correlation:.4f} |')
-    lines+=['','全部36池×10类均保留。真实支持逐窗标准化，RMS比是模型输入尺度而非物理振动强度。PSD指标以有限支持作参照；K同时改变参照均谱窗口数、池大小和生成预算，频谱更接近不证明故障机理真实性或分类效用。不得根据诊断筛选生成池重报测试。','',
-        '## 运行成本','', '| K | 阶段 | 个数 | 中位数s | IQR s |','|---|---|---:|---:|---|']
-    for r in gen_cost.itertuples():
-        lines.append(f'| {r.shot} | {r.stage} | {r.n} | {r.median_sec:.3f} | {r.q25_sec:.3f}–{r.q75_sec:.3f} |')
-    lines+=['','classifier-cost-summary.csv单列预处理、训练、测试评价与完整运行墙钟；训练计时包含训练中的验证和选模管理，预处理含数据载入/核验和缓存访问。生成采样计时含池保存。SVM CPU计时与GPU批推理不等口径，不能计算虚构加速比。','',
-        '## 结论使用边界','', '只依据本协议数据更新主表和结论。四方法、低成本SVM与所有负差值完整报告，不将局部最优或固定样本量当稳定优势/失效边界。旧字段及采样率方案结果只存档，不能以新旧分数差估计某个修复的独立因果效果。']
-    (out/'analysis-report.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
-    (out/'stats-appendix.md').write_text('''# 新协议统计范围
-
-- 主要指标accuracy；次指标macro-F1、fault_conditional_accuracy。后者仅去掉真实Normal窗口，仍从10类预测中判正确，不重训九分类器，不忽略误报成Normal。
-- 支持配置S0/S1/S2对应新draw0/1/2。各主比较4折×3分类器种子，先种子再折等权平均。完整矩阵前不输出主结果。
-- 配对效应量为百分点；seed SD为先平均四折后的种子样本SD。条件bootstrap固定四折，对配对seed列整体重抽10000次（SHA固定随机种子），2.5/97.5百分位。仅3 seeds限制精度，不能代表支持集或负载总体不确定性。
-- 4折参考双侧符号翻转枚举16向量，最小p=0.125；折训练集合重叠、符号交换性未被设计保证，不据此宣称总体显著。Holm家族为每个draw×backbone×问题组×指标，跨该组全部K；main三对比×三K共9项，repeat四对比×三K共12项，standardization两项，仅K1，raw mix-none三项。mix-diffusion描述性，无p；dual-raw仅描述配对效应与条件区间。
-- 类别误差为后验描述，不增加显著性发现家族。测试每类计数由新数组核对，不能将窗口或训练种子视独立故障事件。
-- SVM固定22特征与9参数格，支持拟合StandardScaler；验证只选参，不并入训练。每配置确定性一次，四折SD为描述负载差异，无伪seed CI。
-- 生成诊断每配置×K完整40类折单元，其依赖结构不支持按40独立样本推断；真实支持K、池10K。PSD JS为以2为底散度平方根；窗口周期图先单位归一化再按类别平均。
-- 正常原始48kHz整段抗混叠到12kHz后切窗，故障原始12kHz使用明确字段；所有输入固定1024点。新测试仍来自已探索记录，不称未见确认。旧方案所有数值与图件不进入本包。
-''',encoding='utf-8')
 
 
 def final_figures(out: Path) -> None:
@@ -374,20 +334,6 @@ def final_figures(out: Path) -> None:
     produced=[F.flow_figure(spec),F.paired_figure(pd.read_csv(out/'run-metrics-cost.csv'),spec),
         F.class_figure(pd.read_csv(out/'class-contrasts-common3.csv'),spec),
         generation_figure(pd.read_csv(out/'generation-diagnostics.csv'),F,spec)]
-    captions='''# 新12 kHz协议图注与读图说明
-
-所有图仅使用新协议结果。S0、S1、S2分别为新协议draw0、draw1、draw2，均不等于历史支持配置legacy；三个配置的固定验证/测试集合相同，全部主结果统一分类器种子0/1/2。图宽160mm，字号8.5–9pt，PNG400dpi与嵌入字体PDF；无需缩小。原始记录已被探索，此处不是未见确认实验。
-
-图3-1（figure-00-evaluation-flow-cn）：增强方案与固定分类后端的评价流程。真实支持每类K个，条件扩散和高斯扰动池各10K；三个增强组训练集均11K，混合为真实K+扩散5K+扰动5K。共享编码器提取波形与尺度–时间特征，线性分类头输出类别。CE使用全部训练样本，原型对比损失以真实支持为锚点，两者共同训练编码器；原型不作为测试分类的额外输入。CWRU验证仅选模、测试仅最终评价。预处理细节见正文，局部/全局视图属于波形分支。
-
-配对效应图（figure-01-paired-effects-cn）：（a）Diffusion−None；（b）Mix−Jitter。彩色/形状点为各留负载折三个共同种子的平均准确率差，黑菱形为四折等权均值，虚线为零。单位百分点，无总体置信声明。先观察正负折一致性，再跨配置比较，不能仅据正均值声称稳定有效。
-
-全类别图（figure-02-class-recall-cn）：D−N为扩散减不增强，M−J为混合减扰动；每格四折×三种子平均召回差（百分点），蓝升红降，数值保留一位小数。B/IR/OR为滚动体/内圈/外圈，Normal正常，后三位为原数据集尺寸标记。覆盖所有18行×10类；逐类诊断不作故障机理或新的显著性结论。
-
-生成图（figure-03-generation-cn）：左列RMS比（生成/真实支持），统一对数轴；右列类平均归一化PSD的JS距离（以2为底，0~1）。每个K下40点为全四折十类，黑线为算术均值；所有池保留。RMS真实参照已逐窗标准化，不是物理振动幅值。K同时改变支持均谱样本数、池大小与训练预算，数值更相似不证明机理真实或分类收益。图中点不作40个独立重复试验解释。
-'''
-    (F.OUT/'captions-and-guide.md').write_text(captions,encoding='utf-8')
-    (out/'figure-catalog.md').write_text(captions,encoding='utf-8')
     P.dump(F.OUT/'export-verification.json',dict(protocol='harmonized-12k-only',figures=produced,
         source_sha256={p.name:P.file_hash(p) for p in (out/'run-metrics-cost.csv',out/'class-contrasts-common3.csv',out/'generation-diagnostics.csv')}))
 
@@ -433,16 +379,16 @@ def analyze(out: Path=OUT, classification: Path=ROOT/'classification') -> None:
     rows=H.read_valid_rows(classification,manifest)
     if len(rows)!=564:
         raise ValueError('Incomplete verified classification rows')
-    summary,folds,contrasts,paired=summary_statistics(rows,out)
-    classes,confusions,runs=prediction_details(rows,classification,out)
+    summary_statistics(rows, out)
+    classes, _, runs = prediction_details(rows, classification, out)
     class_contrasts(classes,out)
     generation,costs=generation_details(manifest,out)
     svm=svm_details(out)
     if read(out/'svm/manifest.json')['payload']['source_audit_sha256']!=P.file_hash(
             Path(manifest['payload']['paths']['data_root'])/'source_audit.json'):
         raise ValueError('SVM and neural classifiers do not share the data preparation audit')
-    backbone=backbone_comparison(rows,out)
-    tables_and_reports(out,manifest,summary,contrasts,classes,generation,costs,runs,svm,backbone)
+    backbone_comparison(rows, out)
+    write_summary_tables(out, generation, costs, runs, svm)
     final_figures(out)
     P.dump(out/'verification.json',dict(complete=True,created_utc=P.now(),n_classifiers=564,n_generators=36,n_svm=36,
         classification_fingerprint=manifest['fingerprint'],analysis_code_sha256=P.file_hash(Path(__file__)),
